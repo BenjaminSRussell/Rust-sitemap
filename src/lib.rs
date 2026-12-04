@@ -9,6 +9,7 @@ mod common_crawl_seeder;
 mod completion_detector;
 mod config;
 mod ct_log_seeder;
+pub mod discovery_export;
 mod frontier;
 mod json_utils;
 mod metadata;
