@@ -110,6 +110,16 @@ pub fn robots_url(start_url: &str) -> Option<String> {
     Some(format!("{}://{}/robots.txt", scheme, host))
 }
 
+/// `scheme://host[:port]` of a URL (default ports are omitted by the URL parser).
+pub fn origin_of(url: &str) -> Option<String> {
+    let parsed = Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    Some(match parsed.port() {
+        Some(port) => format!("{}://{}:{}", parsed.scheme(), host, port),
+        None => format!("{}://{}", parsed.scheme(), host),
+    })
+}
+
 /// Keep only HTTP(S) URLs that look like HTML pages so the crawler avoids obvious binaries.
 /// Callers must still inspect Content-Type (text/html or application/xhtml+xml per MDN) for certainty.
 pub fn should_crawl_url(url: &str) -> bool {

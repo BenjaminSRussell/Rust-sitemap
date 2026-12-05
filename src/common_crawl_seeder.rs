@@ -386,8 +386,7 @@ mod tests {
     async fn test_common_crawl_seeder_creation() {
         let http = HttpClient::new("TestBot/1.0".to_string(), 120)
             .expect("Failed to create HTTP client in test");
-        let _seeder = CommonCrawlSeeder::new(http);
-        assert!(true);
+        let _seeder = CommonCrawlSeeder::new(http); // construction must not panic
     }
 
     #[test]

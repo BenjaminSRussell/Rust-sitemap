@@ -50,6 +50,7 @@ pub fn redis_url_or_skip(test: &str) -> Option<String> {
 }
 
 /// Unique key/URL prefix so concurrent test binaries never collide.
+#[allow(dead_code)] // used by lib-only test modules
 pub fn unique_prefix(tag: &str) -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

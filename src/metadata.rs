@@ -108,6 +108,7 @@ pub struct ImageMetadata {
 
 impl PageMetadata {
     /// Extract all metadata from an HTML document
+    #[allow(clippy::field_reassign_with_default)]
     pub fn extract(html: &str, page_url: &str) -> Self {
         let document = Html::parse_document(html);
 

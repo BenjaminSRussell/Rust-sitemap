@@ -307,10 +307,10 @@ pub fn classify_jsonl_value(v: &serde_json::Value) -> (String, TechProfile) {
         .or_else(|| v.get("url_normalized").and_then(|x| x.as_str()))
         .unwrap_or("")
         .to_string();
-    if let Some(tp) = v.get("tech_profile").and_then(|x| x.as_str()) {
-        if !tp.is_empty() {
-            return (url, tech_from_label(tp));
-        }
+    if let Some(tp) = v.get("tech_profile").and_then(|x| x.as_str())
+        && !tp.is_empty()
+    {
+        return (url, tech_from_label(tp));
     }
     if let Some(html) = v
         .get("html")

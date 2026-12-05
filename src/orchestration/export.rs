@@ -25,13 +25,33 @@ pub async fn run_export_sitemap_command(
     default_priority: f32,
     max_urls_per_sitemap: Option<usize>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let state = CrawlerState::new(&data_dir)?;
+    export_sitemap_from_state(
+        &state,
+        output,
+        include_lastmod,
+        include_changefreq,
+        default_priority,
+        max_urls_per_sitemap,
+    )
+}
+
+/// Same export, reading from an already-open state. The redb file is locked while a crawler owns it, so the
+/// post-crawl export must reuse the crawler's handle instead of opening the data dir a second time.
+pub fn export_sitemap_from_state(
+    state: &CrawlerState,
+    output: String,
+    include_lastmod: bool,
+    include_changefreq: bool,
+    default_priority: f32,
+    max_urls_per_sitemap: Option<usize>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let max_per = max_urls_per_sitemap.unwrap_or(DEFAULT_MAX_URLS_PER_SITEMAP);
     println!(
         "Exporting sitemap to {} (max {} URLs per file)...",
         output, max_per
     );
 
-    let state = CrawlerState::new(&data_dir)?;
     let output_path = Path::new(&output);
     let mut writer = SitemapIndexWriter::new(output_path, max_per)?;
     let node_iter = state.iter_nodes()?;
@@ -45,18 +65,19 @@ pub async fn run_export_sitemap_command(
             return Ok(());
         }
 
-        if let Some(ref ct) = node.content_type {
-            if !url_utils::is_html_content_type(ct) {
-                skipped += 1;
-                return Ok(());
-            }
+        if let Some(ref ct) = node.content_type
+            && !url_utils::is_html_content_type(ct)
+        {
+            skipped += 1;
+            return Ok(());
         }
 
-        if let Some(ref canon) = node.canonical_url {
-            if !canon.is_empty() && canon != &node.url {
-                skipped += 1;
-                return Ok(());
-            }
+        if let Some(ref canon) = node.canonical_url
+            && !canon.is_empty()
+            && canon != &node.url
+        {
+            skipped += 1;
+            return Ok(());
         }
 
         let loc = node.url.clone();

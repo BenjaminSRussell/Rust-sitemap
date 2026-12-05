@@ -322,6 +322,8 @@ impl WalWriter {
         file.sync_all()?;
 
         // Fsync the parent directory to make file metadata durable.
+        // (Windows cannot open a directory as a file; NTFS journals the metadata itself.)
+        #[cfg(unix)]
         if let Some(parent) = self.path.parent() {
             let dir = File::open(parent)?;
             dir.sync_all()?;

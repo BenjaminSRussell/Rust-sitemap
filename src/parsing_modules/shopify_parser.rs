@@ -81,13 +81,13 @@ pub fn extract_embedded_product_json(html: &str) -> Option<String> {
     ];
 
     for selector_str in &selectors {
-        if let Ok(selector) = Selector::parse(selector_str) {
-            if let Some(element) = document.select(&selector).next() {
-                let json_text = element.text().collect::<String>();
-                // Validate it's actually JSON
-                if serde_json::from_str::<Value>(&json_text).is_ok() {
-                    return Some(json_text);
-                }
+        if let Ok(selector) = Selector::parse(selector_str)
+            && let Some(element) = document.select(&selector).next()
+        {
+            let json_text = element.text().collect::<String>();
+            // Validate it's actually JSON
+            if serde_json::from_str::<Value>(&json_text).is_ok() {
+                return Some(json_text);
             }
         }
     }
@@ -103,21 +103,19 @@ pub fn extract_product_id(html: &str) -> Option<String> {
     let document = Html::parse_document(html);
 
     // Try meta tag first
-    if let Ok(selector) = Selector::parse(r#"meta[property="product:id"]"#) {
-        if let Some(element) = document.select(&selector).next() {
-            if let Some(content) = element.value().attr("content") {
-                return Some(content.to_string());
-            }
-        }
+    if let Ok(selector) = Selector::parse(r#"meta[property="product:id"]"#)
+        && let Some(element) = document.select(&selector).next()
+        && let Some(content) = element.value().attr("content")
+    {
+        return Some(content.to_string());
     }
 
     // Try data attribute on product form
-    if let Ok(selector) = Selector::parse(r#"form[data-product-id]"#) {
-        if let Some(element) = document.select(&selector).next() {
-            if let Some(id) = element.value().attr("data-product-id") {
-                return Some(id.to_string());
-            }
-        }
+    if let Ok(selector) = Selector::parse(r#"form[data-product-id]"#)
+        && let Some(element) = document.select(&selector).next()
+        && let Some(id) = element.value().attr("data-product-id")
+    {
+        return Some(id.to_string());
     }
 
     None
