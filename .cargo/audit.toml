@@ -1,0 +1,7 @@
+[advisories]
+ignore = [
+    # rkyv 0.7: archives containing Rc/Arc/Weak pointers could be mis-validated. The persisted state
+    # (state.rs / wal.rs) archives plain owned data only (no Rc/Arc), and the 0.8 migration is an on-disk
+    # format change, so it is tracked separately.
+    "RUSTSEC-2026-0235",
+]

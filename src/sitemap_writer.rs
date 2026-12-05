@@ -145,8 +145,6 @@ pub struct SitemapIndexWriter {
     current: Option<SitemapWriter>,
     current_part: usize,
     total_urls: usize,
-    /// Absolute or CLI-facing base URL/path prefix for index <loc> entries (file paths).
-    loc_base: PathBuf,
 }
 
 impl SitemapIndexWriter {
@@ -154,10 +152,6 @@ impl SitemapIndexWriter {
         let output = output.as_ref().to_path_buf();
         let max_urls_per_file = max_urls_per_file.max(1);
         Ok(Self {
-            loc_base: output
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .to_path_buf(),
             output,
             max_urls_per_file,
             part_paths: Vec::new(),
@@ -223,7 +217,7 @@ impl SitemapIndexWriter {
         }
         if self.part_paths.is_empty() {
             // Empty sitemap
-            let mut w = SitemapWriter::new(&self.output)?;
+            let w = SitemapWriter::new(&self.output)?;
             w.finish()?;
             return Ok((0, self.output.clone(), vec![self.output.clone()]));
         }
@@ -276,10 +270,6 @@ impl SitemapIndexWriter {
         index.flush()?;
 
         Ok((self.total_urls, self.output.clone(), final_parts))
-    }
-
-    pub fn total_urls(&self) -> usize {
-        self.total_urls
     }
 }
 

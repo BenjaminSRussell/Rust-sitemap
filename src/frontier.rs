@@ -24,7 +24,7 @@ type FrontierDispatcherNew = (
 );
 
 #[derive(Debug)]
-pub(crate) struct QueuedUrl {
+pub struct QueuedUrl {
     pub url: String,
     pub depth: u32,
     pub parent_url: Option<String>,
@@ -32,19 +32,19 @@ pub(crate) struct QueuedUrl {
 }
 
 /// Manages a permit from the global frontier semaphore, decrementing the counter when dropped.
-pub(crate) struct FrontierPermit {
+pub struct FrontierPermit {
     _permit: tokio::sync::OwnedSemaphorePermit,
     global_frontier_size: Arc<AtomicUsize>,
 }
 
 impl FrontierPermit {
     /// Creates a new `FrontierPermit`.
-    pub(crate) fn new(
+    pub fn new(
         permit: tokio::sync::OwnedSemaphorePermit,
         global_frontier_size: Arc<AtomicUsize>,
     ) -> Self {
         // INCREMENT the counter when creating a permit with overflow protection
-        let _ = global_frontier_size.fetch_update(
+        let _ = global_frontier_size.try_update(
             AtomicOrdering::Relaxed,
             AtomicOrdering::Relaxed,
             |val| val.checked_add(1),
@@ -65,7 +65,7 @@ impl std::fmt::Debug for FrontierPermit {
 impl Drop for FrontierPermit {
     fn drop(&mut self) {
         // Decrement with underflow protection
-        let _ = self.global_frontier_size.fetch_update(
+        let _ = self.global_frontier_size.try_update(
             AtomicOrdering::Relaxed,
             AtomicOrdering::Relaxed,
             |val| val.checked_sub(1),
@@ -109,7 +109,7 @@ pub(crate) fn shard_for_host(host: &str, num_shards: usize) -> usize {
 
 /// Shard that owns an already-normalized URL, or None if it has no host.
 #[allow(dead_code)] // used by the binary's orchestration module
-pub(crate) fn shard_for_url(normalized_url: &str, num_shards: usize) -> Option<usize> {
+pub fn shard_for_url(normalized_url: &str, num_shards: usize) -> Option<usize> {
     url_utils::extract_host(normalized_url).map(|h| shard_for_host(&h, num_shards))
 }
 
@@ -122,7 +122,7 @@ pub struct FrontierDispatcher {
 }
 
 impl FrontierDispatcher {
-    pub(crate) fn new(num_shards: usize) -> FrontierDispatcherNew {
+    pub fn new(num_shards: usize) -> FrontierDispatcherNew {
         let mut senders = Vec::new();
         let mut receivers = Vec::new();
 
@@ -207,6 +207,8 @@ pub struct FrontierShard {
     http: Arc<HttpClient>,
 
     host_queues: DashMap<String, parking_lot::Mutex<VecDeque<QueuedUrl>>>,
+    /// First-seen `scheme://host[:port]` per host so robots.txt is fetched from where the pages really live.
+    host_origins: DashMap<String, String>,
     ready_heap: BinaryHeap<ReadyHost>,
     /// CRITICAL FIX: Track which hosts are currently in ready_heap to prevent duplicates
     hosts_in_heap: std::collections::HashSet<String>,
@@ -230,7 +232,7 @@ pub struct FrontierShard {
 }
 
 impl FrontierShard {
-    pub(crate) fn new(
+    pub fn new(
         shard_id: usize,
         state: Arc<CrawlerState>,
         writer_thread: Arc<WriterThread>,
@@ -257,6 +259,7 @@ impl FrontierShard {
             writer_thread,
             http,
             host_queues,
+            host_origins: DashMap::new(),
             ready_heap,
             hosts_in_heap,
             url_filter,
@@ -314,7 +317,7 @@ impl FrontierShard {
         self.ready_heap.push(ready_host);
 
         // Update shared stats: increment hosts_with_work with overflow protection
-        let _ = self.shared_stats.hosts_with_work.fetch_update(
+        let _ = self.shared_stats.hosts_with_work.try_update(
             AtomicOrdering::Relaxed,
             AtomicOrdering::Relaxed,
             |val| val.checked_add(1),
@@ -377,7 +380,7 @@ impl FrontierShard {
                     );
                     // Without the semaphore we cannot safely verify, so drop the batch.
                     for _queued in urls_to_process {
-                        let _ = self.global_frontier_size.fetch_update(
+                        let _ = self.global_frontier_size.try_update(
                             AtomicOrdering::Relaxed,
                             AtomicOrdering::Relaxed,
                             |val| val.checked_sub(1),
@@ -469,6 +472,12 @@ impl FrontierShard {
             return false;
         }
 
+        if let Some(origin) = url_utils::origin_of(&normalized_url) {
+            self.host_origins
+                .entry(url_domain.clone())
+                .or_insert(origin);
+        }
+
         let node = SitemapNode::new(
             queued.url.clone(),
             normalized_url.clone(),
@@ -503,7 +512,7 @@ impl FrontierShard {
 
         // Update shared stats: increment total_hosts if this is a new host with overflow protection
         if !self.host_state_cache.contains_key(&host) {
-            let _ = self.shared_stats.total_hosts.fetch_update(
+            let _ = self.shared_stats.total_hosts.try_update(
                 AtomicOrdering::Relaxed,
                 AtomicOrdering::Relaxed,
                 |val| val.checked_add(1),
@@ -526,7 +535,7 @@ impl FrontierShard {
         self.hosts_in_heap.remove(&ready_host.host);
 
         // Update shared stats: decrement hosts_with_work
-        let _ = self.shared_stats.hosts_with_work.fetch_update(
+        let _ = self.shared_stats.hosts_with_work.try_update(
             AtomicOrdering::Relaxed,
             AtomicOrdering::Relaxed,
             |val| val.checked_sub(1),
@@ -652,10 +661,7 @@ impl FrontierShard {
 
         self.pending_urls.insert(queued.url.clone(), ());
 
-        if let Some(queue_mutex) = self.host_queues.get(&ready_host.host) {
-            let mut queue = queue_mutex.lock();
-            queue.push_front(queued);
-        }
+        self.requeue_front(&ready_host.host, queued);
 
         let backoff_secs = host_state.backoff_until_secs.saturating_sub(
             std::time::SystemTime::now()
@@ -690,10 +696,7 @@ impl FrontierShard {
         // Host at capacity, requeue for later
         self.pending_urls.insert(queued.url.clone(), ());
 
-        if let Some(queue_mutex) = self.host_queues.get(&ready_host.host) {
-            let mut queue = queue_mutex.lock();
-            queue.push_front(queued);
-        }
+        self.requeue_front(&ready_host.host, queued);
 
         // Check again soon
         self.push_ready_host(ReadyHost {
@@ -702,6 +705,17 @@ impl FrontierShard {
         });
 
         Err(())
+    }
+
+    /// Puts a URL back at the head of its host queue. The queue entry may already have been removed because
+    /// the pop emptied it, so it is recreated instead of silently dropping the URL (a deferred single-URL host
+    /// otherwise lost its only URL, e.g. while waiting for robots.txt).
+    fn requeue_front(&self, host: &str, queued: QueuedUrl) {
+        self.host_queues
+            .entry(host.to_string())
+            .or_insert_with(|| parking_lot::Mutex::new(VecDeque::new()))
+            .lock()
+            .push_front(queued);
     }
 
     fn check_robots_allowed(&self, robots_txt: &str, url: &str) -> Result<bool, String> {
@@ -784,9 +798,7 @@ impl FrontierShard {
                         self.shard_id, queued.url, ready_host.host
                     );
                     self.pending_urls.insert(queued.url.clone(), ());
-                    if let Some(q_mutex) = self.host_queues.get(&ready_host.host) {
-                        q_mutex.lock().push_front(queued);
-                    }
+                    self.requeue_front(&ready_host.host, queued);
                     self.push_ready_host(ReadyHost {
                         host: ready_host.host.clone(),
                         ready_at: Instant::now() + Duration::from_millis(250),
@@ -834,9 +846,7 @@ impl FrontierShard {
                         self.shard_id, queued.url, ready_host.host
                     );
                     self.pending_urls.insert(queued.url.clone(), ());
-                    if let Some(q_mutex) = self.host_queues.get(&ready_host.host) {
-                        q_mutex.lock().push_front(queued);
-                    }
+                    self.requeue_front(&ready_host.host, queued);
                     self.push_ready_host(ReadyHost {
                         host: ready_host.host.clone(),
                         ready_at: Instant::now() + Duration::from_millis(250),
@@ -865,6 +875,7 @@ impl FrontierShard {
         {
             let http_clone = Arc::clone(&self.http);
             let host_clone = host.to_string();
+            let origin_clone = self.host_origins.get(host).map(|o| o.clone());
             let writer_clone = Arc::clone(&self.writer_thread);
             let hosts_fetching_clone = self.hosts_fetching_robots.clone();
             let cache_clone = self.host_state_cache.clone();
@@ -899,14 +910,11 @@ impl FrontierShard {
 
                 let robots_result = tokio::time::timeout(
                     Duration::from_secs(Config::FRONTIER_ROBOTS_FETCH_TIMEOUT_SECS),
-                    robots::fetch_robots_txt(&http_clone, &host_clone),
+                    robots::fetch_robots_txt(&http_clone, &host_clone, origin_clone.as_deref()),
                 )
                 .await;
 
-                let robots_txt = match robots_result {
-                    Ok(result) => result,
-                    Err(_) => None,
-                };
+                let robots_txt = robots_result.unwrap_or_default();
 
                 let crawl_delay_secs = robots_txt
                     .as_ref()
@@ -952,7 +960,7 @@ impl FrontierShard {
             .host_state_cache
             .entry(ready_host.host.clone())
             .or_insert(host_state.clone());
-        let _ = entry.inflight.fetch_update(
+        let _ = entry.inflight.try_update(
             std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed,
             |val| val.checked_add(1),
@@ -988,7 +996,7 @@ impl FrontierShard {
 
                 // Unwind state
                 if let Some(cached) = self.host_state_cache.get(&ready_host.host) {
-                    let _ = cached.inflight.fetch_update(
+                    let _ = cached.inflight.try_update(
                         std::sync::atomic::Ordering::Relaxed,
                         std::sync::atomic::Ordering::Relaxed,
                         |val| val.checked_sub(1),
@@ -1003,10 +1011,7 @@ impl FrontierShard {
                     parent_url: parent_w,
                     permit,
                 };
-                if let Some(queue_mutex) = self.host_queues.get(&ready_host.host) {
-                    let mut queue = queue_mutex.lock();
-                    queue.push_front(new_queued);
-                }
+                self.requeue_front(&ready_host.host, new_queued);
 
                 self.push_ready_host(ReadyHost {
                     host: ready_host.host.clone(),
@@ -1150,6 +1155,12 @@ pub struct SharedFrontierStats {
     pub hosts_in_backoff: Arc<AtomicUsize>,
 }
 
+impl Default for SharedFrontierStats {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SharedFrontierStats {
     pub fn new() -> Self {
         Self {
@@ -1208,7 +1219,7 @@ impl ShardedFrontier {
                 .as_secs();
             let was_in_backoff = cached.backoff_until_secs > now_secs;
 
-            let _ = cached.inflight.fetch_update(
+            let _ = cached.inflight.try_update(
                 AtomicOrdering::Relaxed,
                 AtomicOrdering::Relaxed,
                 |val| val.checked_sub(1),
@@ -1218,7 +1229,7 @@ impl ShardedFrontier {
             // If host was in backoff and is now cleared, decrement counter
             let is_in_backoff = cached.backoff_until_secs > now_secs;
             if was_in_backoff && !is_in_backoff {
-                let _ = self.shared_stats.hosts_in_backoff.fetch_update(
+                let _ = self.shared_stats.hosts_in_backoff.try_update(
                     AtomicOrdering::Relaxed,
                     AtomicOrdering::Relaxed,
                     |val| val.checked_sub(1),
@@ -1243,7 +1254,7 @@ impl ShardedFrontier {
                 .as_secs();
             let was_in_backoff = cached.backoff_until_secs > now_secs;
 
-            let _ = cached.inflight.fetch_update(
+            let _ = cached.inflight.try_update(
                 AtomicOrdering::Relaxed,
                 AtomicOrdering::Relaxed,
                 |val| val.checked_sub(1),
@@ -1253,7 +1264,7 @@ impl ShardedFrontier {
             // If host entered backoff, increment counter
             let is_in_backoff = cached.backoff_until_secs > now_secs;
             if !was_in_backoff && is_in_backoff {
-                let _ = self.shared_stats.hosts_in_backoff.fetch_update(
+                let _ = self.shared_stats.hosts_in_backoff.try_update(
                     AtomicOrdering::Relaxed,
                     AtomicOrdering::Relaxed,
                     |val| val.checked_add(1),
@@ -1272,7 +1283,7 @@ impl ShardedFrontier {
         if let Some(host_state_cache) = self.host_state_caches.get(shard_id)
             && let Some(cached) = host_state_cache.get_mut(host)
         {
-            let _ = cached.inflight.fetch_update(
+            let _ = cached.inflight.try_update(
                 AtomicOrdering::Relaxed,
                 AtomicOrdering::Relaxed,
                 |val| val.checked_sub(1),

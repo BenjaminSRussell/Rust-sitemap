@@ -1,33 +1,42 @@
+// Style lints allowed deliberately: signatures/error enums are part of the public API (breaking them is a
+// refactor of its own); everything else is `-D warnings` clean.
+#![allow(
+    clippy::too_many_arguments,
+    clippy::result_large_err,
+    clippy::type_complexity,
+    clippy::enum_variant_names,
+    clippy::useless_conversion // pyo3 0.22 #[pymethods] expansion
+)]
 #![allow(unsafe_op_in_unsafe_fn)]
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use std::sync::Arc;
 
-mod backoff;
-mod bfs_crawler;
-mod common_crawl_seeder;
-mod completion_detector;
-mod config;
-mod ct_log_seeder;
-mod frontier;
-mod json_utils;
-mod metadata;
-mod metrics;
-mod network;
+pub mod backoff;
+pub mod bfs_crawler;
+pub mod common_crawl_seeder;
+pub mod completion_detector;
+pub mod config;
+pub mod ct_log_seeder;
+pub mod frontier;
+pub mod json_utils;
+pub mod metadata;
+pub mod metrics;
+pub mod network;
 pub mod parsing_modules;
 pub mod privacy_metadata;
 #[cfg(test)]
 mod redis_test_support;
-mod robots;
-mod seeder;
-mod sitemap_seeder;
-mod state;
+pub mod robots;
+pub mod seeder;
+pub mod sitemap_seeder;
+pub mod state;
 pub mod tech_classifier;
-mod url_lock_manager;
-mod url_utils;
-mod wal;
-mod work_stealing;
-mod writer_thread;
+pub mod url_lock_manager;
+pub mod url_utils;
+pub mod wal;
+pub mod work_stealing;
+pub mod writer_thread;
 
 use bfs_crawler::{BfsCrawler as RustBfsCrawler, BfsCrawlerConfig};
 use frontier::{FrontierDispatcher, FrontierShard, ShardedFrontier};
@@ -40,7 +49,7 @@ use work_stealing::WorkStealingCoordinator;
 use writer_thread::WriterThread;
 
 /// Python-exposed crawler configuration
-#[pyclass]
+#[pyclass(skip_from_py_object)]
 #[derive(Clone)]
 pub struct CrawlerConfig {
     #[pyo3(get, set)]
@@ -89,7 +98,7 @@ impl CrawlerConfig {
 }
 
 /// Python-exposed crawl result
-#[pyclass]
+#[pyclass(skip_from_py_object)]
 #[derive(Clone)]
 pub struct CrawlResult {
     #[pyo3(get)]
@@ -166,7 +175,7 @@ fn spawn_shard_workers(frontier_shards: Vec<FrontierShard>, start_url_domain: St
 /// - An error occurs during crawling
 /// - The Python object is dropped/garbage collected
 /// - Ctrl+C is pressed (handled by the underlying Rust crawler)
-#[pyclass]
+#[pyclass(skip_from_py_object)]
 pub struct Crawler {
     start_url: String,
     config: CrawlerConfig,
@@ -204,7 +213,7 @@ impl Crawler {
     /// Run the crawler and return results
     fn crawl(&self, py: Python) -> PyResult<Vec<CrawlResult>> {
         // Release GIL while running async Rust code
-        py.allow_threads(|| {
+        py.detach(|| {
             let runtime = tokio::runtime::Runtime::new()
                 .map_err(|e| PyRuntimeError::new_err(format!("Failed to create runtime: {}", e)))?;
 
@@ -472,24 +481,20 @@ impl Crawler {
             None
         };
 
-        if config.enable_redis {
-            if let Some(url) = &config.redis_url {
-                match WorkStealingCoordinator::new(
-                    Some(url),
-                    work_tx.clone(),
-                    Arc::clone(&backpressure_semaphore),
-                    Arc::clone(&global_frontier_size),
-                ) {
-                    Ok(coordinator) => {
-                        let coordinator = Arc::new(coordinator);
-                        let work_stealing_shutdown = shard_shutdown_tx.subscribe();
-                        tokio::spawn(async move {
-                            coordinator.start(work_stealing_shutdown).await;
-                        });
-                    }
-                    Err(_) => {}
-                }
-            }
+        if config.enable_redis
+            && let Some(url) = &config.redis_url
+            && let Ok(coordinator) = WorkStealingCoordinator::new(
+                Some(url),
+                work_tx.clone(),
+                Arc::clone(&backpressure_semaphore),
+                Arc::clone(&global_frontier_size),
+            )
+        {
+            let coordinator = Arc::new(coordinator);
+            let work_stealing_shutdown = shard_shutdown_tx.subscribe();
+            tokio::spawn(async move {
+                coordinator.start(work_stealing_shutdown).await;
+            });
         }
 
         let crawler = RustBfsCrawler::new(
@@ -543,11 +548,11 @@ async fn governor_task(
         last_urls_fetched = current_urls_processed;
 
         if commit_ewma_ms > THROTTLE_THRESHOLD_MS {
-            if current_permits > MIN_PERMITS {
-                if let Ok(permit) = permits.clone().try_acquire_owned() {
-                    shrink_bin.push(permit);
-                    metrics.throttle_adjustments.lock().inc();
-                }
+            if current_permits > MIN_PERMITS
+                && let Ok(permit) = permits.clone().try_acquire_owned()
+            {
+                shrink_bin.push(permit);
+                metrics.throttle_adjustments.lock().inc();
             }
         } else if commit_ewma_ms < UNTHROTTLE_THRESHOLD_MS && commit_ewma_ms > 0.0 && work_done {
             if let Some(permit) = shrink_bin.pop() {

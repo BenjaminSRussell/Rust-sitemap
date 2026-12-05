@@ -26,11 +26,9 @@ impl ExponentialBackoff {
             .base_ms
             .saturating_mul(2u64.saturating_pow(attempt.min(20)));
         let capped_delay = exponential_delay.min(self.max_ms);
-        let jitter = if self.jitter_percent > 0 {
-            rand::thread_rng().gen_range(0..capped_delay / self.jitter_percent + 1)
-        } else {
-            0
-        };
+        let jitter = capped_delay
+            .checked_div(self.jitter_percent)
+            .map_or(0, |max| rand::thread_rng().gen_range(0..max + 1));
         Duration::from_millis(capped_delay + jitter)
     }
 }
@@ -51,5 +49,22 @@ mod tests {
     fn test_max_cap() {
         let backoff = ExponentialBackoff::new(100, 1000).with_jitter(0);
         assert!(backoff.delay(10).as_millis() <= 1000);
+    }
+
+    #[test]
+    fn test_jitter_stays_within_percent_bound() {
+        let backoff = ExponentialBackoff::new(1000, 100_000).with_jitter(10);
+        for _ in 0..200 {
+            let ms = backoff.delay(1).as_millis(); // 2000 base, jitter up to 2000/10 = 200
+            assert!((2000..=2200).contains(&ms), "{ms}");
+        }
+    }
+
+    #[test]
+    fn test_huge_attempts_do_not_overflow() {
+        let backoff = ExponentialBackoff::new(u64::MAX / 2, u64::MAX).with_jitter(0);
+        assert!(backoff.delay(u32::MAX).as_millis() > 0);
+        let capped = ExponentialBackoff::new(100, 5000).with_jitter(0);
+        assert_eq!(capped.delay(u32::MAX).as_millis(), 5000);
     }
 }
