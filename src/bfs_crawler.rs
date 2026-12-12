@@ -10,7 +10,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::common_crawl_seeder::CommonCrawlSeeder;
 use crate::completion_detector::{CompletionDetector, CompletionSignals};
-use crate::config::Config;
 use crate::ct_log_seeder::CtLogSeeder;
 use crate::frontier::ShardedFrontier;
 use crate::metadata as page_metadata;
@@ -517,10 +516,10 @@ impl BfsCrawler {
             }
 
             // If no priority types found, return the first JSON-LD item
-            if let Some(first_schema) = metadata.json_ld.first() {
-                if let Ok(json_str) = serde_json::to_string(first_schema) {
-                    return Some(json_str);
-                }
+            if let Some(first_schema) = metadata.json_ld.first()
+                && let Ok(json_str) = serde_json::to_string(first_schema)
+            {
+                return Some(json_str);
             }
         }
 
@@ -544,10 +543,10 @@ impl BfsCrawler {
 
         // ===== TIER 3: OpenGraph Fallback =====
         // Basic metadata when nothing else is available
-        if metadata.opengraph.title.is_some() || metadata.opengraph.description.is_some() {
-            if let Ok(json_str) = serde_json::to_string(&metadata.opengraph) {
-                return Some(json_str);
-            }
+        if (metadata.opengraph.title.is_some() || metadata.opengraph.description.is_some())
+            && let Ok(json_str) = serde_json::to_string(&metadata.opengraph)
+        {
+            return Some(json_str);
         }
 
         None
@@ -1826,6 +1825,11 @@ impl BfsCrawler {
         Ok(())
     }
 
+    /// The crawl state (redb) this crawler writes to, for exporting without reopening the locked database.
+    pub fn state(&self) -> Arc<CrawlerState> {
+        Arc::clone(&self.state)
+    }
+
     pub fn metrics(&self) -> Arc<crate::metrics::Metrics> {
         Arc::clone(&self.metrics)
     }
@@ -1857,14 +1861,12 @@ impl BfsCrawler {
             })?;
             if let Some(obj) = value.as_object_mut() {
                 if emit_privacy {
-                    if let Some(raw) = obj.get("privacy_metadata_json").and_then(|v| v.as_str()) {
-                        if let Ok(meta) =
+                    if let Some(raw) = obj.get("privacy_metadata_json").and_then(|v| v.as_str())
+                        && let Ok(meta) =
                             serde_json::from_str::<crate::privacy_metadata::PrivacyMetadata>(raw)
-                        {
-                            if let Ok(signals) = serde_json::to_value(meta.signals()) {
-                                obj.insert("privacy_signals".to_string(), signals);
-                            }
-                        }
+                        && let Ok(signals) = serde_json::to_value(meta.signals())
+                    {
+                        obj.insert("privacy_signals".to_string(), signals);
                     }
                 } else {
                     obj.remove("privacy_metadata_json");
@@ -1976,7 +1978,6 @@ impl BfsCrawler {
 }
 
 #[cfg(test)]
-
 mod tests {
     use super::*;
 

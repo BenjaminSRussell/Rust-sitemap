@@ -12,13 +12,32 @@ const ROBOTS_TTL_HOURS: u64 = 24;
 ///
 /// # Note
 /// Callers re-fetch when `HostState::is_robots_txt_stale()` / `is_stale` is true (#31).
-pub async fn fetch_robots_txt(http: &HttpClient, domain: &str) -> Option<String> {
-    let robots_url = format!("https://{}/robots.txt", domain);
-
-    match http.fetch(&robots_url).await {
-        Ok(result) if result.status_code == 200 => Some(result.content),
-        _ => None,
+///
+/// With a known `origin` (`scheme://host[:port]`, taken from the URLs the crawler actually queued) that origin is
+/// used; otherwise https then http are tried. Per RFC 9309 §2.3.1.3 a 4xx answer means "no robots.txt" and yields
+/// `Some("")` (crawl allowed); network errors and 5xx yield `None` (unreachable: stay cautious and retry).
+pub async fn fetch_robots_txt(
+    http: &HttpClient,
+    domain: &str,
+    origin: Option<&str>,
+) -> Option<String> {
+    let candidates: Vec<String> = match origin {
+        Some(o) => vec![format!("{}/robots.txt", o.trim_end_matches('/'))],
+        None => vec![
+            format!("https://{}/robots.txt", domain),
+            format!("http://{}/robots.txt", domain),
+        ],
+    };
+    for robots_url in candidates {
+        if let Ok(result) = http.fetch(&robots_url).await {
+            match result.status_code {
+                200 => return Some(result.content),
+                400..=499 => return Some(String::new()),
+                _ => {}
+            }
+        }
     }
+    None
 }
 
 /// Fetch robots.txt for the host derived from a URL so seeders can stay compliant.
@@ -63,11 +82,12 @@ pub fn parse_crawl_delay_secs(robots_txt: &str) -> Option<u64> {
             // Accept integers or floats (round up)
             if let Ok(secs) = value.parse::<u64>() {
                 max_delay = Some(max_delay.map_or(secs, |m| m.max(secs)));
-            } else if let Ok(f) = value.parse::<f64>() {
-                if f.is_finite() && f >= 0.0 {
-                    let secs = f.ceil() as u64;
-                    max_delay = Some(max_delay.map_or(secs, |m| m.max(secs)));
-                }
+            } else if let Ok(f) = value.parse::<f64>()
+                && f.is_finite()
+                && f >= 0.0
+            {
+                let secs = f.ceil() as u64;
+                max_delay = Some(max_delay.map_or(secs, |m| m.max(secs)));
             }
         }
     }
@@ -115,7 +135,7 @@ mod tests {
 
     #[test]
     fn test_ttl_constant_within_bounds() {
-        assert!(ROBOTS_TTL_HOURS <= 48, "TTL should not exceed 48 hours");
-        assert!(ROBOTS_TTL_HOURS > 0, "TTL must be positive");
+        const { assert!(ROBOTS_TTL_HOURS <= 48, "TTL should not exceed 48 hours") };
+        const { assert!(ROBOTS_TTL_HOURS > 0, "TTL must be positive") };
     }
 }

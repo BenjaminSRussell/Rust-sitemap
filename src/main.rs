@@ -1,33 +1,23 @@
-mod backoff;
-mod bfs_crawler;
+// Style lints allowed deliberately: signatures/error enums are part of the public API (breaking them is a
+// refactor of its own); everything else is `-D warnings` clean.
+#![allow(
+    clippy::too_many_arguments,
+    clippy::result_large_err,
+    clippy::type_complexity,
+    clippy::enum_variant_names
+)]
+use rustmapper::{
+    bfs_crawler, frontier, metrics, network, seeder, state, tech_classifier, url_lock_manager,
+    url_utils, wal, work_stealing, writer_thread,
+};
+
 mod cli;
-mod common_crawl_seeder;
-mod completion_detector;
-mod config;
-mod ct_log_seeder;
-mod frontier;
-mod json_utils;
 mod logging;
-mod metadata;
-mod metrics;
 mod metrics_server;
-mod network;
 mod orchestration;
-mod parsing_modules;
-mod privacy_metadata;
 #[cfg(test)]
 mod redis_test_support;
-mod robots;
-mod seeder;
-mod sitemap_seeder;
 mod sitemap_writer;
-mod state;
-mod tech_classifier;
-mod url_lock_manager;
-mod url_utils;
-mod wal;
-mod work_stealing;
-mod writer_thread;
 
 use bfs_crawler::BfsCrawler;
 use cli::{Cli, Commands};
@@ -116,16 +106,14 @@ async fn finish_crawl(
     // Export to XML sitemap
     let xml_path = std::path::Path::new(export_data_dir).join("sitemap.xml");
     tracing::info!("Exporting results to XML: {}", xml_path.display());
-    match run_export_sitemap_command(
-        data_dir.to_string(),
+    match orchestration::export::export_sitemap_from_state(
+        &crawler.state(),
         xml_path.to_str().unwrap_or("sitemap.xml").to_string(),
         true, // include_lastmod
         true, // include_changefreq
         0.5,  // default_priority
         None, // max_urls_per_sitemap (default 50k)
-    )
-    .await
-    {
+    ) {
         Ok(()) => {
             println!("Exported XML to: {}", xml_path.display());
         }

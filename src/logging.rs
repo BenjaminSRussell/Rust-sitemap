@@ -121,7 +121,7 @@ pub fn init_logging_in_data_dir<P: AsRef<Path>>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+
     use tempfile::TempDir;
 
     #[test]

@@ -454,10 +454,10 @@ impl PrivacyMetadata {
             }
         }
 
-        if let Some(max_age) = max_age_secs {
-            if max_age > 31536000 {
-                return CookieType::Tracking;
-            }
+        if let Some(max_age) = max_age_secs
+            && max_age > 31536000
+        {
+            return CookieType::Tracking;
         }
 
         CookieType::Functional
@@ -794,15 +794,16 @@ impl PrivacyMetadata {
         seen_urls: &mut HashSet<String>,
     ) {
         for el in document.select(selector) {
-            if let Some(src) = el.value().attr("src") {
-                if !seen_urls.contains(src) && Self::is_third_party_url(src, page_domain) {
-                    seen_urls.insert(src.to_string());
-                    resources.push(ExternalResource {
-                        url: src.to_string(),
-                        resource_type,
-                        domain_type: Self::classify_domain(src),
-                    });
-                }
+            if let Some(src) = el.value().attr("src")
+                && !seen_urls.contains(src)
+                && Self::is_third_party_url(src, page_domain)
+            {
+                seen_urls.insert(src.to_string());
+                resources.push(ExternalResource {
+                    url: src.to_string(),
+                    resource_type,
+                    domain_type: Self::classify_domain(src),
+                });
             }
         }
     }

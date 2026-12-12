@@ -28,7 +28,7 @@ mod tests {
 
     #[test]
     fn test_config_constants() {
-        assert!(Config::MAX_CONTENT_SIZE > 0);
-        assert!(Config::POOL_IDLE_PER_HOST > 0);
+        const { assert!(Config::MAX_CONTENT_SIZE > 0) };
+        const { assert!(Config::POOL_IDLE_PER_HOST > 0) };
     }
 }

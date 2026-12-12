@@ -340,3 +340,10 @@ Both the static and the live report list the 25 most constrained hosts, built fr
 - consecutive failures
 
 When any host is in backoff or blocked, the report shows a red starvation alert, because those hosts' queued URLs are not being fetched. For a live view during a crawl, keep `http://127.0.0.1:9100/report` open in a browser.
+
+## Development & CI
+`cargo fmt --all -- --check`, `cargo clippy --all-features --all-targets -- -D warnings`, `cargo audit`, and tests on
+Linux (with Redis), macOS and Windows. `tests/cli_e2e.rs` and `tests/crawl_exits_when_idle.rs` drive the real binary
+against a local HTTP site (crawl, robots.txt, export, index splitting, wipe, exit codes). Locally set
+`RUSTFLAGS="--cfg reqwest_unstable"` for `--all-features`, and start Redis (`docker run -p 6379:6379 redis:7-alpine`)
+for the lock/work-stealing tests.
