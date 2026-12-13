@@ -261,6 +261,83 @@ mod tests {
         assert!(result.is_err());
     }
 
+    /// Serves an endless chunked body with no Content-Length; returns the URL and a counter of
+    /// bytes written. The writer stops once the client hangs up.
+    async fn endless_chunked_server() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let sent = std::sync::Arc::new(AtomicUsize::new(0));
+        let sent2 = sent.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let sent = sent2.clone();
+                tokio::spawn(async move {
+                    let mut req = [0u8; 4096];
+                    let _ = sock.read(&mut req).await;
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\
+                                Transfer-Encoding: chunked\r\n\r\n";
+                    if sock.write_all(head.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let data = vec![b'a'; 64 * 1024];
+                    let chunk = [
+                        format!("{:x}\r\n", data.len()).into_bytes(),
+                        data,
+                        b"\r\n".to_vec(),
+                    ]
+                    .concat();
+                    // Bounded so a broken client can't make the test run forever (1 GiB).
+                    while sent.load(Ordering::Relaxed) < (1 << 30) {
+                        if sock.write_all(&chunk).await.is_err() {
+                            return;
+                        }
+                        sent.fetch_add(64 * 1024, Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        (format!("http://{addr}/"), sent)
+    }
+
+    const CAP: usize = 256 * 1024;
+
+    #[tokio::test]
+    async fn body_without_content_length_is_capped_while_streaming() {
+        let (url, sent) = endless_chunked_server().await;
+        let client = HttpClient::with_content_limit("TestBot/1.0".into(), 30, CAP).unwrap();
+        // download_body's path: fetch_stream, then read_capped with the client's limit.
+        let res = tokio::time::timeout(Duration::from_secs(10), async {
+            let resp = client.fetch_stream(&url).await?;
+            assert!(resp.content_length().is_none());
+            read_capped(resp, client.max_content_size).await
+        })
+        .await
+        .expect("reading a no-Content-Length body must stop at the cap, not run until timeout");
+        match res {
+            Err(FetchError::ContentTooLarge(got, max)) => {
+                assert_eq!(max, CAP);
+                assert!(got > CAP && got <= CAP + 128 * 1024, "read {got} bytes");
+            }
+            other => panic!("expected ContentTooLarge, got {other:?}"),
+        }
+        assert!(sent.load(std::sync::atomic::Ordering::Relaxed) < 64 * 1024 * 1024);
+    }
+
+    #[tokio::test]
+    async fn fetch_bytes_without_content_length_is_capped_while_streaming() {
+        let (url, _sent) = endless_chunked_server().await;
+        let client = HttpClient::with_content_limit("TestBot/1.0".into(), 30, CAP).unwrap();
+        let res = tokio::time::timeout(Duration::from_secs(10), client.fetch_bytes(&url))
+            .await
+            .expect("fetch_bytes must stop at the cap, not run until timeout");
+        assert!(
+            matches!(res, Err(FetchError::ContentTooLarge(_, CAP))),
+            "{res:?}"
+        );
+    }
+
     #[tokio::test]
     async fn test_http_client_creation() {
         let client = HttpClient::new("TestBot/1.0".to_string(), 30)
