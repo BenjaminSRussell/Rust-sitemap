@@ -1446,11 +1446,8 @@ impl BfsCrawler {
 
     /// Download response body as bytes
     async fn download_body(&self, response: reqwest::Response) -> Result<Vec<u8>, FetchError> {
-        response
-            .bytes()
-            .await
-            .map(|b| b.to_vec())
-            .map_err(|e| FetchError::BodyError(e.to_string()))
+        // Capped while streaming, so a chunked body without Content-Length cannot exhaust memory.
+        crate::network::read_capped(response, self.http.max_content_size).await
     }
 
     /// Create and send parse job to parser workers

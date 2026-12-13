@@ -1085,7 +1085,10 @@ impl FrontierShard {
 
             // Prepare host for next crawl
             let crawl_delay = self.prepare_host_for_crawl(&ready_host, host_state);
-            let next_ready = Instant::now() + crawl_delay;
+            // The delay is clamped to MAX_CRAWL_DELAY_SECS, so this cannot overflow. The fallback guards a future
+            // change: an overflow must not panic the dispatcher.
+            let now = Instant::now();
+            let next_ready = now.checked_add(crawl_delay).unwrap_or(now);
 
             // Check if host has more URLs and schedule next crawl
             let host_has_more = self

@@ -81,19 +81,9 @@ impl HttpClient {
         let response = self.fetch_stream(url).await?;
         let status_code = response.status();
 
-        let body_bytes = response
-            .bytes()
-            .await
-            .map_err(|e| FetchError::BodyError(e.to_string()))?;
+        let body_bytes = read_capped(response, self.max_content_size).await?;
 
-        if body_bytes.len() > self.max_content_size {
-            return Err(FetchError::ContentTooLarge(
-                body_bytes.len(),
-                self.max_content_size,
-            ));
-        }
-
-        let content = String::from_utf8(body_bytes.into()).map_err(|e| {
+        let content = String::from_utf8(body_bytes).map_err(|e| {
             FetchError::BodyError(format!("Invalid UTF-8 in response from {}: {}", url, e))
         })?;
 
@@ -107,20 +97,10 @@ impl HttpClient {
         let response = self.fetch_stream(url).await?;
         let status_code = response.status();
 
-        let body_bytes = response
-            .bytes()
-            .await
-            .map_err(|e| FetchError::BodyError(e.to_string()))?;
-
-        if body_bytes.len() > self.max_content_size {
-            return Err(FetchError::ContentTooLarge(
-                body_bytes.len(),
-                self.max_content_size,
-            ));
-        }
+        let body_bytes = read_capped(response, self.max_content_size).await?;
 
         Ok(FetchBytesResult {
-            content: body_bytes.to_vec(),
+            content: body_bytes,
             status_code: status_code.as_u16(),
         })
     }
@@ -136,6 +116,23 @@ pub struct FetchResult {
 pub struct FetchBytesResult {
     pub content: Vec<u8>,
     pub status_code: u16,
+}
+
+/// Read a response body, stopping as soon as it passes `max` bytes. `Response::bytes` buffers the whole body
+/// first, so the size check after it does not bound memory when the server sends no Content-Length (chunked).
+pub async fn read_capped(response: Response, max: usize) -> Result<Vec<u8>, FetchError> {
+    use futures_util::StreamExt;
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| FetchError::BodyError(e.to_string()))?;
+        let total = body.len() + chunk.len();
+        if total > max {
+            return Err(FetchError::ContentTooLarge(total, max));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 #[derive(Debug, thiserror::Error)]
