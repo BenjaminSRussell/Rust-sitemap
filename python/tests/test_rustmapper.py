@@ -67,7 +67,8 @@ def test_find_binary_guidance(monkeypatch, tmp_path):
     monkeypatch.setenv("RUSTMAPPER_BIN", str(tmp_path / "nope"))
     with pytest.raises(FileNotFoundError, match="not an executable"):
         find_binary()
-    exe = tmp_path / "rust_sitemap"
+    # Windows finds PATH executables only by extension (PATHEXT); it reports the match as written in PATHEXT (.EXE).
+    exe = tmp_path / ("rust_sitemap.EXE" if os.name == "nt" else "rust_sitemap")
     exe.write_text("#!/bin/sh\n")
     exe.chmod(0o755)
     monkeypatch.delenv("RUSTMAPPER_BIN")
@@ -103,9 +104,16 @@ FAKE = textwrap.dedent('''\
 
 @pytest.fixture
 def fake_bin(tmp_path, monkeypatch):
-    exe = tmp_path / "fake_rust_sitemap"
-    exe.write_text(FAKE.format(python=sys.executable))
-    exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    if os.name == "nt":
+        # Windows cannot exec a shebang script: a .bat runs the same Python script via sys.executable.
+        script = tmp_path / "fake_rust_sitemap.py"
+        script.write_text(FAKE.format(python=sys.executable))
+        exe = tmp_path / "fake_rust_sitemap.bat"
+        exe.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n')
+    else:
+        exe = tmp_path / "fake_rust_sitemap"
+        exe.write_text(FAKE.format(python=sys.executable))
+        exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("RUSTMAPPER_BIN", str(exe))
     return exe
 
