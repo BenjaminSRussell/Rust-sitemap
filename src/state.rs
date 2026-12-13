@@ -491,7 +491,7 @@ impl HostState {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        self.ready_at_secs = now_secs + self.crawl_delay_secs;
+        self.ready_at_secs = now_secs.saturating_add(self.crawl_delay_secs);
     }
 
     /// Record a failure and apply exponential backoff so repeated errors slow down retries.
@@ -953,6 +953,15 @@ impl CrawlerState {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn mark_request_made_does_not_overflow_on_a_huge_crawl_delay() {
+        // Regression: ready_at_secs = now + crawl_delay used to overflow (panic in debug, wrap in release).
+        let mut host = HostState::new("example.test".to_string());
+        host.crawl_delay_secs = u64::MAX;
+        host.mark_request_made();
+        assert_eq!(host.ready_at_secs, u64::MAX);
+    }
 
     #[test]
     fn test_state_creation() {
