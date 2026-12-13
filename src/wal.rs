@@ -64,6 +64,10 @@ pub enum WalError {
     TryFromInt(#[from] std::num::TryFromIntError),
 }
 
+/// Largest payload a WAL record may carry. Records hold one serialized state
+/// event (a few KiB at most); anything larger is a corrupt length field.
+pub const MAX_PAYLOAD_LEN: usize = 64 * 1024 * 1024;
+
 /// WAL record format used for persistence.
 /// [u32 len][u32 crc32c][u128 seqno][payload] so the reader knows how to validate entries.
 pub struct WalRecord {
@@ -123,12 +127,24 @@ impl WalRecord {
         }
         let seqno = SeqNo::from_bytes(&seqno_buf)?;
 
-        // Read the payload.
-        let mut payload = vec![0u8; payload_len];
-        match reader.read_exact(&mut payload) {
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-            Err(e) => return Err(WalError::Io(e)),
+        // Read the payload. The length comes from disk and is not yet covered by the
+        // CRC, so validate it before trusting it: reject anything beyond the largest
+        // possible record, and read through `take` so the buffer only grows with the
+        // bytes actually present (a garbage length can't force a huge allocation).
+        if payload_len > MAX_PAYLOAD_LEN {
+            return Err(WalError::CorruptRecord(format!(
+                "payload length {} exceeds maximum {}",
+                payload_len, MAX_PAYLOAD_LEN
+            )));
+        }
+        let mut payload = Vec::new();
+        reader
+            .by_ref()
+            .take(payload_len as u64)
+            .read_to_end(&mut payload)?;
+        if payload.len() < payload_len {
+            // EOF inside the payload: torn write.
+            return Ok(None);
         }
 
         // Verify the CRC without intermediate allocation.
@@ -271,6 +287,14 @@ impl WalWriter {
 
     /// Append a record to the WAL so new events become durable.
     pub fn append(&mut self, record: &WalRecord) -> Result<(), WalError> {
+        // Never write a record that replay would reject as corrupt.
+        if record.payload.len() > MAX_PAYLOAD_LEN {
+            return Err(WalError::CorruptRecord(format!(
+                "payload length {} exceeds maximum {}",
+                record.payload.len(),
+                MAX_PAYLOAD_LEN
+            )));
+        }
         let encoded = record.encode();
         self.file.write_all(&encoded)?;
         self.current_offset += encoded.len() as u64;
@@ -411,6 +435,39 @@ mod tests {
 
         assert_eq!(record.seqno, decoded.seqno);
         assert_eq!(record.payload, decoded.payload);
+    }
+
+    #[test]
+    fn test_decode_rejects_oversized_length_without_allocating() {
+        // Corrupt record: a garbage length of u32::MAX followed by a valid-looking
+        // header and only a few payload bytes. Decode must report a corrupt record
+        // instead of allocating 4 GiB up front.
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&SeqNo::new(1, 1).to_bytes());
+        bytes.extend_from_slice(b"short");
+        let mut cursor = std::io::Cursor::new(bytes);
+        match WalRecord::decode(&mut cursor) {
+            Err(WalError::CorruptRecord(msg)) => assert!(msg.contains("length"), "{msg}"),
+            other => panic!(
+                "expected CorruptRecord, got {:?}",
+                other.map(|r| r.is_some())
+            ),
+        }
+    }
+
+    #[test]
+    fn test_decode_truncated_payload_is_torn_write() {
+        // A length within the cap but beyond the bytes present is a torn write.
+        let record = WalRecord {
+            seqno: SeqNo::new(1, 7),
+            payload: vec![7u8; 100],
+        };
+        let mut encoded = record.encode();
+        encoded.truncate(encoded.len() - 10);
+        let mut cursor = std::io::Cursor::new(encoded);
+        assert!(WalRecord::decode(&mut cursor).unwrap().is_none());
     }
 
     #[test]
